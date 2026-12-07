@@ -1,0 +1,56 @@
+name: remind
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+    - cron: '0 3 1,15 * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'yes = send now even outside 16:45-21:00'
+        default: 'no'
+permissions:
+  contents: write
+env:
+  A: orlight-a-72800b05abe8
+  C: orlight-c-0f26e3cb0e90
+  APP: https://mohamedtaha21292.github.io/or-lights/
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: keepalive
+        if: github.event.schedule == '0 3 1,15 * *'
+        run: |
+          git config user.name "or-lights"
+          git config user.email "or-lights@users.noreply.github.com"
+          date -u > .keepalive
+          git add .keepalive
+          git commit -m "keepalive" || true
+          git push || true
+      - name: remind
+        if: github.event.schedule != '0 3 1,15 * *'
+        env:
+          FORCE: ${{ github.event.inputs.force }}
+        run: |
+          export TZ=Africa/Cairo
+          today=$(date +%F)
+          hm=$((10#$(date +%H%M)))
+          if [ "$FORCE" != "yes" ] && { [ $hm -lt 1645 ] || [ $hm -ge 2100 ]; }; then echo "outside window ($hm)"; exit 0; fi
+          conf=$(curl -s -m 20 "https://ntfy.sh/$C/json?poll=1&since=24h" || true)
+          state=$(printf '%s\n' "$conf" | jq -rs --arg d "$today" '[.[]|select(.event=="message" and ((.message//"")|endswith($d)))]|sort_by(.time)|last|.message // ""' 2>/dev/null || true)
+          echo "state: $state"
+          case "$state" in closed*) if [ "$FORCE" != "yes" ]; then echo "confirmed closed"; exit 0; fi;; esac
+          sent=$(curl -s -m 20 "https://ntfy.sh/$A/json?poll=1&since=30m" || true)
+          last=$(printf '%s\n' "$sent" | jq -rs '[.[]|select(.event=="message" and ((.tags//[])|index("orlight")))|.time]|max // 0' 2>/dev/null || echo 0)
+          now=$(date +%s)
+          if [ "$FORCE" != "yes" ] && [ $((now-last)) -lt 480 ]; then echo "sent recently"; exit 0; fi
+          prio=4; [ $hm -ge 1730 ] && prio=5
+          jq -n --arg t "$A" --arg app "$APP" --arg c "https://ntfy.sh/$C" --arg d "$today" --argjson p $prio '{
+            topic:$t, title:"💡 النور في غرف العمليات", priority:$p, tags:["bulb","orlight"], click:$app,
+            message:"اتأكد إن أنوار كل الغرف اتقفلت. هكرر التذكير لحد ما تأكد.",
+            actions:[
+              {action:"http",label:"اتقفلت كلها ✅",url:$c,method:"POST",body:("closed "+$d),clear:true},
+              {action:"view",label:"افتح التطبيق",url:$app}
+            ]}' > msg.json
+          curl -s -m 20 -H "Content-Type: application/json" -d @msg.json https://ntfy.sh | head -c 300; echo
